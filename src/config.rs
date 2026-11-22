@@ -82,7 +82,21 @@ pub fn load_config(path: &Path) -> Result<Config, LauncherError> {
     if content.trim().is_empty() {
         return Ok(Config::default());
     }
-    serde_yaml::from_str::<Config>(&content).map_err(|source| LauncherError::ConfigParse {
+    let mut value: serde_yaml::Value =
+        serde_yaml::from_str(&content).map_err(|source| LauncherError::ConfigParse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if value.is_null() {
+        return Ok(Config::default());
+    }
+    value
+        .apply_merge()
+        .map_err(|source| LauncherError::ConfigParse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    serde_yaml::from_value::<Config>(value).map_err(|source| LauncherError::ConfigParse {
         path: path.to_path_buf(),
         source,
     })
@@ -224,5 +238,41 @@ agy:
         let envs = EnvironmentsConfig::List(vec!["NO_EQUALS".to_string()]);
         let err = resolve_environments(Some(&envs)).unwrap_err();
         assert!(matches!(err, LauncherError::InvalidEnvEntry(_)));
+    }
+
+    #[test]
+    fn supports_yaml_merge_keys_with_extra_and_override_envs() {
+        let dir = temp_dir("merge");
+        let cfg_path = dir.join("agent-launcher.yml");
+        fs::write(
+            &cfg_path,
+            r#"
+x-proxy-env: &proxy_env
+  HTTP_PROXY: http://192.168.1.2:7890
+  HTTPS_PROXY: http://192.168.1.2:7890
+
+omp:
+  command: omp
+  environments:
+    <<: *proxy_env
+    NO_PROXY: localhost,127.0.0.1
+    HTTP_PROXY: http://127.0.0.1:8888
+"#,
+        )
+        .unwrap();
+
+        let cfg = load_config(&cfg_path).unwrap();
+        let (_, omp) = cfg.find_group("omp").unwrap();
+        let envs = resolve_environments(omp.environments.as_ref()).unwrap();
+        assert_eq!(
+            envs,
+            vec![
+                ("HTTPS_PROXY".to_string(), "http://192.168.1.2:7890".to_string()),
+                ("HTTP_PROXY".to_string(), "http://127.0.0.1:8888".to_string()),
+                ("NO_PROXY".to_string(), "localhost,127.0.0.1".to_string()),
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
