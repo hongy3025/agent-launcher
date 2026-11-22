@@ -1,0 +1,228 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::error::LauncherError;
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct GroupConfig {
+    pub command: Option<String>,
+    pub args: Option<ArgsConfig>,
+    pub environments: Option<EnvironmentsConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ArgsConfig {
+    String(String),
+    List(Vec<String>),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ScalarValue {
+    String(String),
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    Bool(bool),
+}
+
+impl ScalarValue {
+    fn into_string(self) -> String {
+        match self {
+            ScalarValue::String(s) => s,
+            ScalarValue::Int(i) => i.to_string(),
+            ScalarValue::UInt(u) => u.to_string(),
+            ScalarValue::Float(f) => f.to_string(),
+            ScalarValue::Bool(b) => b.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum EnvironmentsConfig {
+    List(Vec<String>),
+    Map(BTreeMap<String, ScalarValue>),
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(transparent)]
+pub struct Config {
+    pub groups: BTreeMap<String, GroupConfig>,
+}
+
+impl Config {
+    pub fn find_group(&self, name: &str) -> Option<(&str, &GroupConfig)> {
+        self.groups
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(k, v)| (k.as_str(), v))
+    }
+}
+
+pub fn find_config_path(dir: &Path) -> Option<PathBuf> {
+    for filename in ["agent-launcher.yaml", "agent-launcher.yml"] {
+        let candidate = dir.join(filename);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn load_config(path: &Path) -> Result<Config, LauncherError> {
+    let content = fs::read_to_string(path).map_err(|source| LauncherError::ConfigRead {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if content.trim().is_empty() {
+        return Ok(Config::default());
+    }
+    serde_yaml::from_str::<Config>(&content).map_err(|source| LauncherError::ConfigParse {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+pub fn resolve_command_name<'a>(group: &'a GroupConfig, group_name: &'a str) -> &'a str {
+    match group.command.as_deref().map(str::trim) {
+        Some(cmd) if !cmd.is_empty() => cmd,
+        _ => group_name,
+    }
+}
+
+pub fn resolve_prefix_args(args: Option<&ArgsConfig>) -> Vec<String> {
+    match args {
+        None => Vec::new(),
+        Some(ArgsConfig::List(list)) => list.clone(),
+        Some(ArgsConfig::String(raw)) => {
+            let mut parts = winsplit::split(raw);
+            if matches!(
+                parts.last().map(String::as_str),
+                Some("%*" | "$*" | "$@")
+            ) {
+                parts.pop();
+            }
+            parts
+        }
+    }
+}
+
+pub fn resolve_environments(
+    envs: Option<&EnvironmentsConfig>,
+) -> Result<Vec<(String, String)>, LauncherError> {
+    let Some(envs) = envs else {
+        return Ok(Vec::new());
+    };
+
+    match envs {
+        EnvironmentsConfig::List(items) => {
+            let mut result = Vec::with_capacity(items.len());
+            for item in items {
+                let Some((key, val)) = item.split_once('=') else {
+                    return Err(LauncherError::InvalidEnvEntry(item.clone()));
+                };
+                if key.is_empty() {
+                    return Err(LauncherError::InvalidEnvEntry(item.clone()));
+                }
+                result.push((key.to_string(), val.to_string()));
+            }
+            Ok(result)
+        }
+        EnvironmentsConfig::Map(map) => {
+            let mut result = Vec::with_capacity(map.len());
+            for (key, val) in map {
+                if key.is_empty() {
+                    return Err(LauncherError::InvalidEnvEntry(format!(
+                        "={}",
+                        val.clone().into_string()
+                    )));
+                }
+                result.push((key.clone(), val.clone().into_string()));
+            }
+            Ok(result)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("agent_launcher_cfg_{name}_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn config_prefers_yaml_over_yml() {
+        let dir = temp_dir("priority");
+        let yml = dir.join("agent-launcher.yml");
+        let yaml = dir.join("agent-launcher.yaml");
+        fs::write(&yml, "a: {}").unwrap();
+        assert_eq!(find_config_path(&dir).as_deref(), Some(yml.as_path()));
+        fs::write(&yaml, "b: {}").unwrap();
+        assert_eq!(find_config_path(&dir).as_deref(), Some(yaml.as_path()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_groups_case_insensitively_and_fallbacks() {
+        let yaml = r#"
+Codex:
+  command: codex
+  args: --sandbox danger-full-access --model "gpt 6" %*
+  environments:
+    - HTTPS_PROXY=http://127.0.0.1:7890
+    - TOKEN=abc=def==
+agy:
+  args:
+    - --flag
+  environments:
+    HTTP_PROXY: http://127.0.0.1:7890
+    PORT: 8080
+"#;
+        let cfg: Config = serde_yaml::from_str(yaml).unwrap();
+        let (_, codex) = cfg.find_group("codex").unwrap();
+        assert_eq!(resolve_command_name(codex, "codex"), "codex");
+        assert_eq!(
+            resolve_prefix_args(codex.args.as_ref()),
+            vec!["--sandbox", "danger-full-access", "--model", "gpt 6"]
+        );
+        assert_eq!(
+            resolve_environments(codex.environments.as_ref()).unwrap(),
+            vec![
+                ("HTTPS_PROXY".to_string(), "http://127.0.0.1:7890".to_string()),
+                ("TOKEN".to_string(), "abc=def==".to_string()),
+            ]
+        );
+
+        let (_, agy) = cfg.find_group("AGY").unwrap();
+        assert_eq!(resolve_command_name(agy, "AGY"), "AGY");
+        assert_eq!(resolve_prefix_args(agy.args.as_ref()), vec!["--flag"]);
+        assert_eq!(
+            resolve_environments(agy.environments.as_ref()).unwrap(),
+            vec![
+                ("HTTP_PROXY".to_string(), "http://127.0.0.1:7890".to_string()),
+                ("PORT".to_string(), "8080".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_env_list_entry() {
+        let envs = EnvironmentsConfig::List(vec!["NO_EQUALS".to_string()]);
+        let err = resolve_environments(Some(&envs)).unwrap_err();
+        assert!(matches!(err, LauncherError::InvalidEnvEntry(_)));
+    }
+}

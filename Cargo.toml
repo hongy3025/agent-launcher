@@ -1,0 +1,17 @@
+[package]
+name = "agent-launcher"
+version = "0.1.0"
+edition = "2024"
+description = "Native Windows PATH wrapper for AI agent harnesses without cmd.exe Ctrl+C prompts"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+thiserror = "2"
+winsplit = "0.1"
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
+
+[profile.release]
+lto = true
+strip = true
+opt-level = "z"

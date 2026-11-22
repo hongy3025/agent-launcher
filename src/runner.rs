@@ -1,0 +1,71 @@
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use crate::error::LauncherError;
+
+pub fn is_batch_script(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+}
+
+pub fn build_command(
+    resolved_path: &Path,
+    args: &[String],
+    envs: &[(String, String)],
+    override_path: Option<&OsStr>,
+) -> Command {
+    let mut cmd = if is_batch_script(resolved_path) {
+        let mut c = Command::new("cmd.exe");
+        c.arg("/d").arg("/c").arg(resolved_path);
+        c
+    } else {
+        Command::new(resolved_path)
+    };
+
+    cmd.args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+
+    for (key, val) in envs {
+        cmd.env(key, val);
+    }
+
+    if let Some(new_path) = override_path {
+        cmd.env("PATH", new_path);
+    }
+
+    cmd
+}
+
+#[cfg(windows)]
+fn ignore_ctrl_c() {
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1);
+    }
+}
+
+#[cfg(not(windows))]
+fn ignore_ctrl_c() {}
+
+pub fn run_child(mut cmd: Command, resolved_path: &Path) -> Result<i32, LauncherError> {
+    ignore_ctrl_c();
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|source| LauncherError::SpawnFailed {
+            program: resolved_path.to_path_buf(),
+            source,
+        })?;
+
+    let status = child
+        .wait()
+        .map_err(|source| LauncherError::WaitFailed {
+            program: resolved_path.to_path_buf(),
+            source,
+        })?;
+
+    Ok(status.code().unwrap_or(1))
+}
