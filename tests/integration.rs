@@ -175,3 +175,55 @@ fn managed_mode_errors_when_config_missing() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("config file not found"), "stderr={stderr}");
 }
+
+#[test]
+fn gui_launcher_injects_env_and_detaches() {
+    let ws = TempWorkspace::new("gui");
+    let gui_bin = PathBuf::from(env!("CARGO_BIN_EXE_agent-launcher-gui"));
+    let shim_exe = ws.self_dir.join("antigravity.exe");
+    fs::copy(&gui_bin, &shim_exe).unwrap();
+
+    let marker = ws.root.join("gui_marker.txt");
+    let target_bat = ws.real_dir.join("fake_gui.bat");
+
+    fs::write(
+        ws.self_dir.join("agent-launcher.yml"),
+        format!(
+            "antigravity:\n  command: {}\n  args: --gui-flag\n  environments:\n    HTTPS_PROXY: http://127.0.0.1:7890\n",
+            target_bat.display()
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        &target_bat,
+        format!(
+            "@echo off\r\n(echo ARGS:%* & echo PROXY:%HTTPS_PROXY%) > \"{}\"\r\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+
+    let status = Command::new(&shim_exe)
+        .args(["--user-arg"])
+        .env("PATH", ws.path_env())
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+
+    // GUI launcher detaches immediately; wait briefly for batch script to flush marker file.
+    let mut content = String::new();
+    for _ in 0..40 {
+        if let Ok(text) = fs::read_to_string(&marker) {
+            if text.contains("PROXY:") {
+                content = text;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    assert!(content.contains("ARGS:--gui-flag --user-arg"), "content={content}");
+    assert!(content.contains("PROXY:http://127.0.0.1:7890"), "content={content}");
+}

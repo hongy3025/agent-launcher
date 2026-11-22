@@ -2,7 +2,13 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use crate::error::LauncherError;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn is_batch_script(path: &Path) -> bool {
     path.extension()
@@ -15,6 +21,7 @@ pub fn build_command(
     args: &[String],
     envs: &[(String, String)],
     override_path: Option<&OsStr>,
+    gui_mode: bool,
 ) -> Command {
     let mut cmd = if is_batch_script(resolved_path) {
         let mut c = Command::new("cmd.exe");
@@ -24,10 +31,19 @@ pub fn build_command(
         Command::new(resolved_path)
     };
 
-    cmd.args(args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+    cmd.args(args);
+
+    if gui_mode {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    } else {
+        cmd.stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+    }
 
     for (key, val) in envs {
         cmd.env(key, val);
@@ -50,7 +66,15 @@ fn ignore_ctrl_c() {
 #[cfg(not(windows))]
 fn ignore_ctrl_c() {}
 
-pub fn run_child(mut cmd: Command, resolved_path: &Path) -> Result<i32, LauncherError> {
+pub fn run_child(mut cmd: Command, resolved_path: &Path, gui_mode: bool) -> Result<i32, LauncherError> {
+    if gui_mode {
+        cmd.spawn().map_err(|source| LauncherError::SpawnFailed {
+            program: resolved_path.to_path_buf(),
+            source,
+        })?;
+        return Ok(0);
+    }
+
     ignore_ctrl_c();
 
     let mut child = cmd

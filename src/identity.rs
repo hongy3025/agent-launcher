@@ -60,7 +60,8 @@ pub fn resolve_identity(exe_path: &Path) -> Result<Identity, LauncherError> {
         )));
     }
 
-    let is_default_exe_name = group_name.eq_ignore_ascii_case("agent-launcher");
+    let is_default_exe_name = group_name.eq_ignore_ascii_case("agent-launcher")
+        || group_name.eq_ignore_ascii_case("agent-launcher-gui");
 
     Ok(Identity {
         mode,

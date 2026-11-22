@@ -9,7 +9,15 @@ serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 thiserror = "2"
 winsplit = "0.1"
-windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+
+[[bin]]
+name = "agent-launcher"
+path = "src/main.rs"
+
+[[bin]]
+name = "agent-launcher-gui"
+path = "src/bin/agent-launcher-gui.rs"
 
 [profile.release]
 lto = true
