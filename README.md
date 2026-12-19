@@ -1,8 +1,38 @@
 # agent-launcher
 
-原生 Windows `PATH` 包装器（无 `cmd.exe` 批处理 `Ctrl+C` 确认弹窗），用于统一管理并启动各类 AI agent CLI（如 `codex`、`omp`、`agy` 等）。
+原生 Windows / Linux `PATH` 包装器，用于统一管理并启动各类 AI agent CLI（如 `codex`、`omp`、`agy` 等）。
 
-## 为什么需要 `agent-launcher`
+## Linux 快速开始
+
+在 Linux 上用 Rust 编译，将入口放在真实命令之前的独立目录。可以复制或创建软链接，无需 `.exe` 后缀。以下示例假定已安装 `codex`：
+
+```bash
+cargo build --release
+shims="$HOME/.local/share/agent-launcher/shims"
+mkdir -p "$shims"
+ln -s "$PWD/target/release/agent-launcher" "$shims/codex"
+ln -s "$PWD/target/release/agent-launcher" "$shims/codex!"
+export PATH="$shims:$PATH"
+```
+
+在 `$shims/agent-launcher.yaml` 中配置：
+
+```yaml
+codex:
+  args: --model 'my model'
+  environments:
+    HTTPS_PROXY: http://127.0.0.1:7890
+```
+
+运行 `codex` 时注入参数和环境变量；运行 `codex!` 时只使用配置的 `command`，未配置则直接查找 `codex`。
+
+- 组名区分大小写、保留文件名中的点。使用软链接时，配置放在链接旁，而非链接目标旁。
+- 按原名查找有执行权限的文件，跳过入口目录和指回当前启动器的链接。也可指定绝对路径或相对当前工作目录的路径。脚本需要执行权限和正确的 shebang。
+- 字符串 `args` 按 POSIX 引号和转义规则拆分，不执行变量替换或命令替换。列表参数逐项传入。
+- CLI 由目标进程直接接管，保留终端、信号和退出状态。`agent-launcher-gui` 在独立进程组后台启动目标，关闭标准流连接，不显示 Windows 弹窗。
+- 如需不依赖 glibc 的 x86_64 静态版，安装 musl 工具链后运行 `rustup target add x86_64-unknown-linux-musl` 和 `cargo build --release --target x86_64-unknown-linux-musl`，产物位于 `target/x86_64-unknown-linux-musl/release/`。
+
+## Windows 使用场景
 
 在 Windows 下通过 `PATH` 包装命令行工具以注入代理环境变量或默认参数时，传统的 `.cmd` / `.bat` 脚本存在两个常见问题：
 
@@ -20,7 +50,7 @@
 - **无痛 `Ctrl+C` 与退出码透传**：通过 Windows API `SetConsoleCtrlHandler` 让包装器自身忽略 `CTRL_C_EVENT`，由子进程正常处理中断信号，并将子进程退出码原样返回。
 - **原生与脚本兼容**：`.cmd` / `.bat` 目标通过 `cmd.exe /d /c` 启动；`.exe` / `.com` 等原生程序直接启动，不经过 `cmd.exe`，完整保留 TUI / ConPTY 交互体验。
 
-## 构建与部署
+## Windows 构建与部署
 
 ### 1. 编译
 
@@ -44,7 +74,7 @@ cargo build --release
 
 ## 配置文件说明
 
-程序会在当前 `.exe` 所在目录按顺序查找配置文件：
+程序会在当前入口文件所在目录按顺序查找配置文件：
 
 1. `agent-launcher.yaml`
 2. `agent-launcher.yml`

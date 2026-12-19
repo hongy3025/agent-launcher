@@ -3,9 +3,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn launcher_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_agent-launcher"))
-}
+const CLI: &str = env!("CARGO_BIN_EXE_agent-launcher");
+const GUI: &str = env!("CARGO_BIN_EXE_agent-launcher-gui");
 
 struct TempWorkspace {
     root: PathBuf,
@@ -37,6 +36,28 @@ impl TempWorkspace {
         paths.extend(std::env::split_paths(&existing));
         std::env::join_paths(paths).unwrap()
     }
+
+    fn install_shim(&self, binary: &str, name: &str) -> PathBuf {
+        let shim = self
+            .self_dir
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        // Avoid racing a writable executable copy with parallel process launches (ETXTBSY).
+        #[cfg(target_os = "linux")]
+        std::os::unix::fs::symlink(binary, &shim).unwrap();
+        #[cfg(not(target_os = "linux"))]
+        fs::copy(binary, &shim).unwrap();
+        shim
+    }
+
+    #[cfg(unix)]
+    fn script(&self, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = self.real_dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
 }
 
 impl Drop for TempWorkspace {
@@ -45,11 +66,11 @@ impl Drop for TempWorkspace {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn managed_mode_injects_args_env_and_forwards_exit_code() {
     let ws = TempWorkspace::new("managed");
-    let shim_exe = ws.self_dir.join("mytool.exe");
-    fs::copy(launcher_bin(), &shim_exe).unwrap();
+    let shim_exe = ws.install_shim(CLI, "mytool");
 
     fs::write(
         ws.self_dir.join("agent-launcher.yaml"),
@@ -87,11 +108,69 @@ mytool:
     assert!(stderr.contains("[agent-launcher] mode=managed group=mytool"), "stderr={stderr}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn symlinks_select_dotted_group_and_pass_through_raw_arguments() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let ws = TempWorkspace::new("linux_link");
+    for name in ["Tool.v2", "Tool.v2!"] {
+        ws.install_shim(CLI, name);
+    }
+    fs::write(
+        ws.self_dir.join("agent-launcher.yaml"),
+        r#"
+Tool.v2:
+  command: probe
+  args: --prefix 'hello world' $@
+  environments:
+    TEST_INJECTED: a=b
+"#,
+    )
+    .unwrap();
+    ws.script("probe", r#"printf '%s\n' "$TEST_INJECTED" "$#" "$@"; exit 42"#);
+
+    let run = |name| {
+        Command::new(name)
+            .arg(OsStr::from_bytes(b"caller\xff"))
+            .env("PATH", ws.path_env())
+            .env_remove("TEST_INJECTED")
+            .output()
+            .unwrap()
+    };
+    let managed = run("Tool.v2");
+    assert_eq!(managed.status.code(), Some(42));
+    assert_eq!(managed.stdout, b"a=b\n3\n--prefix\nhello world\ncaller\xff\n");
+    let direct = run("Tool.v2!");
+    assert_eq!(direct.status.code(), Some(42));
+    assert_eq!(direct.stdout, b"\n1\ncaller\xff\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_path_preserves_signal_termination() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let ws = TempWorkspace::new("signal");
+    let shim = ws.install_shim(CLI, "tool");
+    fs::write(
+        ws.self_dir.join("agent-launcher.yml"),
+        "tool:\n  command: /bin/sh\n",
+    )
+    .unwrap();
+    let status = Command::new(shim)
+        .args(["-c", "kill -TERM $$"])
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(15));
+}
+
+#[cfg(windows)]
 #[test]
 fn bypass_mode_uses_config_command_but_skips_args_and_env() {
     let ws = TempWorkspace::new("bypass_cfg");
-    let shim_exe = ws.self_dir.join("omp!.exe");
-    fs::copy(launcher_bin(), &shim_exe).unwrap();
+    let shim_exe = ws.install_shim(CLI, "omp!");
 
     fs::write(
         ws.self_dir.join("agent-launcher.yml"),
@@ -128,14 +207,16 @@ omp:
 #[test]
 fn bypass_mode_works_without_config_file() {
     let ws = TempWorkspace::new("bypass_nocfg");
-    let shim_exe = ws.self_dir.join("direct!.exe");
-    fs::copy(launcher_bin(), &shim_exe).unwrap();
+    let shim_exe = ws.install_shim(CLI, "direct!");
 
+    #[cfg(windows)]
     fs::write(
         ws.real_dir.join("direct.cmd"),
         "@echo off\r\necho DIRECT:%*\r\n",
     )
     .unwrap();
+    #[cfg(unix)]
+    ws.script("direct", r#"echo "DIRECT:$*""#);
 
     let output = Command::new(&shim_exe)
         .args(["foo", "bar"])
@@ -151,8 +232,7 @@ fn bypass_mode_works_without_config_file() {
 #[test]
 fn default_exe_name_without_group_prints_usage_and_exits_2() {
     let ws = TempWorkspace::new("usage");
-    let exe = ws.self_dir.join("agent-launcher.exe");
-    fs::copy(launcher_bin(), &exe).unwrap();
+    let exe = ws.install_shim(CLI, "agent-launcher");
 
     let output = Command::new(&exe).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -163,8 +243,7 @@ fn default_exe_name_without_group_prints_usage_and_exits_2() {
 #[test]
 fn managed_mode_errors_when_config_missing() {
     let ws = TempWorkspace::new("nocfg");
-    let shim_exe = ws.self_dir.join("codex.exe");
-    fs::copy(launcher_bin(), &shim_exe).unwrap();
+    let shim_exe = ws.install_shim(CLI, "codex");
 
     let output = Command::new(&shim_exe)
         .env("PATH", ws.path_env())
@@ -179,24 +258,29 @@ fn managed_mode_errors_when_config_missing() {
 #[test]
 fn gui_launcher_injects_env_and_detaches() {
     let ws = TempWorkspace::new("gui");
-    let gui_bin = PathBuf::from(env!("CARGO_BIN_EXE_agent-launcher-gui"));
-    let shim_exe = ws.self_dir.join("antigravity.exe");
-    fs::copy(&gui_bin, &shim_exe).unwrap();
+    let shim_exe = ws.install_shim(GUI, "antigravity");
 
     let marker = ws.root.join("gui_marker.txt");
-    let target_bat = ws.real_dir.join("fake_gui.bat");
+    #[cfg(windows)]
+    let target = ws.real_dir.join("fake_gui.bat");
+    #[cfg(unix)]
+    let target = ws.script(
+        "fake_gui",
+        r#"printf 'ARGS:%s\nPROXY:%s\n' "$*" "$HTTPS_PROXY" > "$MARKER""#,
+    );
 
     fs::write(
         ws.self_dir.join("agent-launcher.yml"),
         format!(
             "antigravity:\n  command: {}\n  args: --gui-flag\n  environments:\n    HTTPS_PROXY: http://127.0.0.1:7890\n",
-            target_bat.display()
+            target.display()
         ),
     )
     .unwrap();
 
+    #[cfg(windows)]
     fs::write(
-        &target_bat,
+        &target,
         format!(
             "@echo off\r\n(echo ARGS:%* & echo PROXY:%HTTPS_PROXY%) > \"{}\"\r\n",
             marker.display()
@@ -207,12 +291,13 @@ fn gui_launcher_injects_env_and_detaches() {
     let status = Command::new(&shim_exe)
         .args(["--user-arg"])
         .env("PATH", ws.path_env())
+        .env("MARKER", &marker)
         .status()
         .unwrap();
 
     assert!(status.success());
 
-    // GUI launcher detaches immediately; wait briefly for batch script to flush marker file.
+    // The launcher returns before the background process writes the marker.
     let mut content = String::new();
     for _ in 0..40 {
         if let Ok(text) = fs::read_to_string(&marker) {

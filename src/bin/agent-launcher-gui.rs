@@ -2,6 +2,7 @@
 
 use std::process;
 
+#[cfg(windows)]
 use agent_launcher::error::LauncherError;
 use agent_launcher::run_with_mode;
 
@@ -26,17 +27,17 @@ fn show_message_box(title: &str, message: &str, is_error: bool) {
     }
 }
 
-#[cfg(not(windows))]
-fn show_message_box(_title: &str, _message: &str, _is_error: bool) {}
-
 fn main() {
     match run_with_mode(true) {
         Ok(code) => process::exit(code),
         Err(err) => {
-            let msg = format!("{err}");
-            eprintln!("agent-launcher: {msg}");
-            let is_error = !matches!(err, LauncherError::Usage(_));
-            show_message_box("agent-launcher", &msg, is_error);
+            eprintln!("agent-launcher: {err}");
+            #[cfg(windows)]
+            show_message_box(
+                "agent-launcher",
+                &err.to_string(),
+                !matches!(err, LauncherError::Usage(_)),
+            );
             process::exit(err.exit_code());
         }
     }

@@ -2,14 +2,20 @@
 name = "agent-launcher"
 version = "0.1.0"
 edition = "2024"
-description = "Native Windows PATH wrapper for AI agent harnesses without cmd.exe Ctrl+C prompts"
+description = "Native Windows and Linux PATH wrapper for AI agent harnesses"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 thiserror = "2"
+
+[target.'cfg(windows)'.dependencies]
 winsplit = "0.1"
 windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "param"] }
+shell-words = "1"
 
 [[bin]]
 name = "agent-launcher"

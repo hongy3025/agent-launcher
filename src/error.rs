@@ -38,6 +38,10 @@ pub enum LauncherError {
     #[error("invalid environment entry '{0}': expected KEY=VALUE with non-empty KEY")]
     InvalidEnvEntry(String),
 
+    #[cfg(unix)]
+    #[error("invalid args: unmatched shell quote")]
+    InvalidArgs,
+
     #[error("command '{command}' not found (PATH lookup skipped launcher directory {})", .self_dir.display())]
     CommandNotFound {
         command: String,

@@ -56,11 +56,16 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn find_group(&self, name: &str) -> Option<(&str, &GroupConfig)> {
-        self.groups
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(k, v)| (k.as_str(), v))
+    pub fn find_group(&self, name: &str) -> Option<&GroupConfig> {
+        #[cfg(windows)]
+        {
+            self.groups
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v)
+        }
+        #[cfg(unix)]
+        self.groups.get(name)
     }
 }
 
@@ -109,12 +114,15 @@ pub fn resolve_command_name<'a>(group: &'a GroupConfig, group_name: &'a str) -> 
     }
 }
 
-pub fn resolve_prefix_args(args: Option<&ArgsConfig>) -> Vec<String> {
-    match args {
+pub fn resolve_prefix_args(args: Option<&ArgsConfig>) -> Result<Vec<String>, LauncherError> {
+    Ok(match args {
         None => Vec::new(),
         Some(ArgsConfig::List(list)) => list.clone(),
         Some(ArgsConfig::String(raw)) => {
+            #[cfg(windows)]
             let mut parts = winsplit::split(raw);
+            #[cfg(unix)]
+            let mut parts = shell_words::split(raw).map_err(|_| LauncherError::InvalidArgs)?;
             if matches!(
                 parts.last().map(String::as_str),
                 Some("%*" | "$*" | "$@")
@@ -123,7 +131,7 @@ pub fn resolve_prefix_args(args: Option<&ArgsConfig>) -> Vec<String> {
             }
             parts
         }
-    }
+    })
 }
 
 pub fn resolve_environments(
@@ -191,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_groups_case_insensitively_and_fallbacks() {
+    fn parses_groups_with_platform_case_rules_and_fallbacks() {
         let yaml = r#"
 Codex:
   command: codex
@@ -207,10 +215,11 @@ agy:
     PORT: 8080
 "#;
         let cfg: Config = serde_yaml::from_str(yaml).unwrap();
-        let (_, codex) = cfg.find_group("codex").unwrap();
+        assert_eq!(cfg.find_group("codex").is_some(), cfg!(windows));
+        let codex = cfg.find_group("Codex").unwrap();
         assert_eq!(resolve_command_name(codex, "codex"), "codex");
         assert_eq!(
-            resolve_prefix_args(codex.args.as_ref()),
+            resolve_prefix_args(codex.args.as_ref()).unwrap(),
             vec!["--sandbox", "danger-full-access", "--model", "gpt 6"]
         );
         assert_eq!(
@@ -221,9 +230,9 @@ agy:
             ]
         );
 
-        let (_, agy) = cfg.find_group("AGY").unwrap();
+        let agy = cfg.find_group("agy").unwrap();
         assert_eq!(resolve_command_name(agy, "AGY"), "AGY");
-        assert_eq!(resolve_prefix_args(agy.args.as_ref()), vec!["--flag"]);
+        assert_eq!(resolve_prefix_args(agy.args.as_ref()).unwrap(), vec!["--flag"]);
         assert_eq!(
             resolve_environments(agy.environments.as_ref()).unwrap(),
             vec![
@@ -231,6 +240,21 @@ agy:
                 ("PORT".to_string(), "8080".to_string()),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_args_preserve_quoted_words_without_shell_expansion() {
+        let args = ArgsConfig::String(r#"'' 'hello world' a\ b "$HOME" $@"#.into());
+        assert_eq!(
+            resolve_prefix_args(Some(&args)).unwrap(),
+            ["", "hello world", "a b", "$HOME"]
+        );
+        let invalid = ArgsConfig::String("'unclosed".into());
+        assert!(matches!(
+            resolve_prefix_args(Some(&invalid)),
+            Err(LauncherError::InvalidArgs)
+        ));
     }
 
     #[test]
@@ -262,7 +286,7 @@ omp:
         .unwrap();
 
         let cfg = load_config(&cfg_path).unwrap();
-        let (_, omp) = cfg.find_group("omp").unwrap();
+        let omp = cfg.find_group("omp").unwrap();
         let envs = resolve_environments(omp.environments.as_ref()).unwrap();
         assert_eq!(
             envs,

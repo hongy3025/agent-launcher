@@ -10,10 +10,11 @@ use config::{
     find_config_path, load_config, resolve_command_name, resolve_environments, resolve_prefix_args,
 };
 use error::LauncherError;
-use identity::{LaunchMode, resolve_identity};
+use identity::{LaunchMode, current_identity};
 use path_lookup::{resolve_command, strip_dir_from_path};
 use runner::{build_command, run_child};
 
+#[cfg(windows)]
 fn usage_text() -> &'static str {
     "agent-launcher: native Windows PATH wrapper for CLI agents\n\n\
      Usage:\n  \
@@ -24,9 +25,17 @@ fn usage_text() -> &'static str {
           Run <group>! [args...] to bypass args/env injection and pass through directly."
 }
 
+#[cfg(unix)]
+fn usage_text() -> &'static str {
+    "Usage:\n  \
+       1. Copy or symlink agent-launcher to <group> or <group>! in a directory early in PATH.\n  \
+       2. Create agent-launcher.yaml (or .yml) beside the copy or symlink.\n  \
+       3. Run <group> [args...] to inject args/env, or <group>! [args...] to bypass them.\n  \
+       Use agent-launcher-gui instead to start a background program."
+}
+
 pub fn run_with_mode(gui_mode: bool) -> Result<i32, LauncherError> {
-    let exe_path = std::env::current_exe().map_err(LauncherError::CurrentExe)?;
-    let identity = resolve_identity(&exe_path)?;
+    let identity = current_identity()?;
 
     let config_path = find_config_path(&identity.self_dir);
     let config = match &config_path {
@@ -47,40 +56,32 @@ pub fn run_with_mode(gui_mode: bool) -> Result<i32, LauncherError> {
             let Some(cfg_path) = config_path.as_ref() else {
                 return Err(LauncherError::ConfigNotFound(identity.self_dir.clone()));
             };
-            let Some((_, group_cfg)) = matched_group else {
+            let Some(group_cfg) = matched_group else {
                 return Err(LauncherError::GroupNotFound {
                     group: identity.group_name.clone(),
                     config_path: cfg_path.clone(),
                 });
             };
-            let cmd_name = resolve_command_name(group_cfg, &identity.group_name).to_string();
-            let prefix = resolve_prefix_args(group_cfg.args.as_ref());
+            let cmd_name = resolve_command_name(group_cfg, &identity.group_name);
+            let prefix = resolve_prefix_args(group_cfg.args.as_ref())?;
             let env_pairs = resolve_environments(group_cfg.environments.as_ref())?;
             (cmd_name, prefix, env_pairs)
         }
         LaunchMode::Bypass => {
             let cmd_name = matched_group
-                .map(|(_, g)| resolve_command_name(g, &identity.group_name).to_string())
-                .unwrap_or_else(|| identity.group_name.clone());
+                .map(|g| resolve_command_name(g, &identity.group_name))
+                .unwrap_or(&identity.group_name);
             (cmd_name, Vec::new(), Vec::new())
         }
     };
 
-    let caller_args: Vec<String> = std::env::args().skip(1).collect();
-    let mut final_args = Vec::with_capacity(prefix_args.len() + caller_args.len());
-    final_args.extend(prefix_args);
-    final_args.extend(caller_args);
-
     let path_var = std::env::var_os("PATH");
-    let pathext = std::env::var_os("PATHEXT");
-    let cwd = std::env::current_dir().ok();
-
     let resolved_path = resolve_command(
-        &command_name,
+        command_name,
         &identity.self_dir,
         path_var.as_deref(),
-        pathext.as_deref(),
-        cwd.as_deref(),
+        #[cfg(windows)]
+        std::env::var_os("PATHEXT").as_deref(),
     )?;
 
     let override_path: Option<OsString> = if std::env::var_os("AGENT_LAUNCHER_STRIP_SELF_PATH")
@@ -93,6 +94,10 @@ pub fn run_with_mode(gui_mode: bool) -> Result<i32, LauncherError> {
         None
     };
 
+    let mut cmd = build_command(&resolved_path, &envs, override_path.as_deref(), gui_mode);
+    let wrapper_args = cmd.get_args().len();
+    cmd.args(prefix_args).args(std::env::args_os().skip(1));
+
     if std::env::var_os("AGENT_LAUNCHER_DEBUG").is_some_and(|v| v == "1") {
         let env_keys: Vec<&str> = envs.iter().map(|(k, _)| k.as_str()).collect();
         eprintln!(
@@ -101,17 +106,10 @@ pub fn run_with_mode(gui_mode: bool) -> Result<i32, LauncherError> {
             identity.group_name,
             gui_mode,
             resolved_path.display(),
-            final_args,
+            cmd.get_args().skip(wrapper_args).collect::<Vec<_>>(),
             env_keys
         );
     }
 
-    let cmd = build_command(
-        &resolved_path,
-        &final_args,
-        &envs,
-        override_path.as_deref(),
-        gui_mode,
-    );
     run_child(cmd, &resolved_path, gui_mode)
 }
