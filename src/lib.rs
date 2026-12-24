@@ -7,7 +7,8 @@ mod runner;
 use std::ffi::OsString;
 
 use config::{
-    find_config_path, load_config, resolve_command_name, resolve_environments, resolve_prefix_args,
+    config_search_dirs, find_config_path_with_home, home_dir, load_config, resolve_command_name,
+    resolve_environments, resolve_prefix_args,
 };
 use error::LauncherError;
 use identity::{LaunchMode, current_identity};
@@ -20,7 +21,7 @@ fn usage_text() -> &'static str {
      Usage:\n  \
        1. Copy agent-launcher.exe (or agent-launcher-gui.exe for GUI apps) to <group>.exe\n     \
           (or <group>!.exe for bypass mode) in a directory listed early in PATH.\n  \
-       2. Create agent-launcher.yaml (or .yml) in the same directory.\n  \
+       2. Create ~/agent-launcher.yaml (or .yml), or in the same directory as fallback.\n  \
        3. Run <group> [args...] to inject configured args/env and launch the real binary.\n     \
           Run <group>! [args...] to bypass args/env injection and pass through directly."
 }
@@ -29,7 +30,7 @@ fn usage_text() -> &'static str {
 fn usage_text() -> &'static str {
     "Usage:\n  \
        1. Copy or symlink agent-launcher to <group> or <group>! in a directory early in PATH.\n  \
-       2. Create agent-launcher.yaml (or .yml) beside the copy or symlink.\n  \
+       2. Create ~/agent-launcher.yaml (or .yml), or beside the copy or symlink as fallback.\n  \
        3. Run <group> [args...] to inject args/env, or <group>! [args...] to bypass them.\n  \
        Use agent-launcher-gui instead to start a background program."
 }
@@ -37,7 +38,8 @@ fn usage_text() -> &'static str {
 pub fn run_with_mode(gui_mode: bool) -> Result<i32, LauncherError> {
     let identity = current_identity()?;
 
-    let config_path = find_config_path(&identity.self_dir);
+    let home = home_dir();
+    let config_path = find_config_path_with_home(&identity.self_dir, home.as_deref());
     let config = match &config_path {
         Some(path) => Some(load_config(path)?),
         None => None,
@@ -54,7 +56,12 @@ pub fn run_with_mode(gui_mode: bool) -> Result<i32, LauncherError> {
     let (command_name, prefix_args, envs) = match identity.mode {
         LaunchMode::Managed => {
             let Some(cfg_path) = config_path.as_ref() else {
-                return Err(LauncherError::ConfigNotFound(identity.self_dir.clone()));
+                let searched = config_search_dirs(&identity.self_dir, home.as_deref())
+                    .into_iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(LauncherError::ConfigNotFound { searched });
             };
             let Some(group_cfg) = matched_group else {
                 return Err(LauncherError::GroupNotFound {
@@ -101,10 +108,14 @@ pub fn run_with_mode(gui_mode: bool) -> Result<i32, LauncherError> {
     if std::env::var_os("AGENT_LAUNCHER_DEBUG").is_some_and(|v| v == "1") {
         let env_keys: Vec<&str> = envs.iter().map(|(k, _)| k.as_str()).collect();
         eprintln!(
-            "[agent-launcher] mode={} group={} gui={} target={} args={:?} env_keys={:?}",
+            "[agent-launcher] mode={} group={} gui={} config={} target={} args={:?} env_keys={:?}",
             identity.mode.as_str(),
             identity.group_name,
             gui_mode,
+            config_path
+                .as_deref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "<none>".to_string()),
             resolved_path.display(),
             cmd.get_args().skip(wrapper_args).collect::<Vec<_>>(),
             env_keys

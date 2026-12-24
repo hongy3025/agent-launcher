@@ -8,6 +8,7 @@ const GUI: &str = env!("CARGO_BIN_EXE_agent-launcher-gui");
 
 struct TempWorkspace {
     root: PathBuf,
+    home_dir: PathBuf,
     self_dir: PathBuf,
     real_dir: PathBuf,
 }
@@ -19,15 +20,26 @@ impl TempWorkspace {
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!("agent_launcher_it_{name}_{nanos}"));
+        let home_dir = root.join("home");
         let self_dir = root.join("shims");
         let real_dir = root.join("real");
+        fs::create_dir_all(&home_dir).unwrap();
         fs::create_dir_all(&self_dir).unwrap();
         fs::create_dir_all(&real_dir).unwrap();
         Self {
             root,
+            home_dir,
             self_dir,
             real_dir,
         }
+    }
+
+    fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env("HOME", &self.home_dir);
+        #[cfg(windows)]
+        cmd.env("USERPROFILE", &self.home_dir);
+        cmd
     }
 
     fn path_env(&self) -> std::ffi::OsString {
@@ -91,7 +103,8 @@ mytool:
     )
     .unwrap();
 
-    let output = Command::new(&shim_exe)
+    let output = ws
+        .command(&shim_exe)
         .args(["--caller", "arg1"])
         .env("PATH", ws.path_env())
         .env("AGENT_LAUNCHER_DEBUG", "1")
@@ -132,7 +145,7 @@ Tool.v2:
     ws.script("probe", r#"printf '%s\n' "$TEST_INJECTED" "$#" "$@"; exit 42"#);
 
     let run = |name| {
-        Command::new(name)
+        ws.command(name)
             .arg(OsStr::from_bytes(b"caller\xff"))
             .env("PATH", ws.path_env())
             .env_remove("TEST_INJECTED")
@@ -159,7 +172,8 @@ fn explicit_path_preserves_signal_termination() {
         "tool:\n  command: /bin/sh\n",
     )
     .unwrap();
-    let status = Command::new(shim)
+    let status = ws
+        .command(shim)
         .args(["-c", "kill -TERM $$"])
         .status()
         .unwrap();
@@ -190,7 +204,8 @@ omp:
     )
     .unwrap();
 
-    let output = Command::new(&shim_exe)
+    let output = ws
+        .command(&shim_exe)
         .args(["--only-caller"])
         .env("PATH", ws.path_env())
         .env_remove("INJECTED_VAR")
@@ -218,7 +233,8 @@ fn bypass_mode_works_without_config_file() {
     #[cfg(unix)]
     ws.script("direct", r#"echo "DIRECT:$*""#);
 
-    let output = Command::new(&shim_exe)
+    let output = ws
+        .command(&shim_exe)
         .args(["foo", "bar"])
         .env("PATH", ws.path_env())
         .output()
@@ -234,7 +250,7 @@ fn default_exe_name_without_group_prints_usage_and_exits_2() {
     let ws = TempWorkspace::new("usage");
     let exe = ws.install_shim(CLI, "agent-launcher");
 
-    let output = Command::new(&exe).output().unwrap();
+    let output = ws.command(&exe).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Usage:"), "stderr={stderr}");
@@ -245,7 +261,8 @@ fn managed_mode_errors_when_config_missing() {
     let ws = TempWorkspace::new("nocfg");
     let shim_exe = ws.install_shim(CLI, "codex");
 
-    let output = Command::new(&shim_exe)
+    let output = ws
+        .command(&shim_exe)
         .env("PATH", ws.path_env())
         .output()
         .unwrap();
@@ -288,7 +305,8 @@ fn gui_launcher_injects_env_and_detaches() {
     )
     .unwrap();
 
-    let status = Command::new(&shim_exe)
+    let status = ws
+        .command(&shim_exe)
         .args(["--user-arg"])
         .env("PATH", ws.path_env())
         .env("MARKER", &marker)
@@ -311,4 +329,56 @@ fn gui_launcher_injects_env_and_detaches() {
 
     assert!(content.contains("ARGS:--gui-flag --user-arg"), "content={content}");
     assert!(content.contains("PROXY:http://127.0.0.1:7890"), "content={content}");
+}
+
+#[test]
+fn home_config_takes_precedence_over_self_dir_config() {
+    let ws = TempWorkspace::new("home_precedence");
+    let shim_exe = ws.install_shim(CLI, "mytool");
+
+    #[cfg(windows)]
+    fs::write(
+        ws.real_dir.join("real_tool.bat"),
+        "@echo off\r\necho SRC:%TEST_SRC%\r\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    ws.script("real_tool.bat", r#"echo "SRC:$TEST_SRC""#);
+
+    fs::write(
+        ws.self_dir.join("agent-launcher.yaml"),
+        r#"
+mytool:
+  command: real_tool.bat
+  environments:
+    TEST_SRC: self_dir
+"#,
+    )
+    .unwrap();
+    fs::write(
+        ws.home_dir.join("agent-launcher.yml"),
+        r#"
+mytool:
+  command: real_tool.bat
+  environments:
+    TEST_SRC: home_dir
+"#,
+    )
+    .unwrap();
+
+    let output = ws
+        .command(&shim_exe)
+        .env("PATH", ws.path_env())
+        .env("AGENT_LAUNCHER_DEBUG", "1")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("SRC:home_dir"), "stdout={stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("config={}", ws.home_dir.join("agent-launcher.yml").display())),
+        "stderr={stderr}"
+    );
 }

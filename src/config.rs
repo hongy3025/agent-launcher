@@ -69,11 +69,42 @@ impl Config {
     }
 }
 
-pub fn find_config_path(dir: &Path) -> Option<PathBuf> {
+pub fn home_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    #[cfg(windows)]
+    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(profile));
+    }
+    None
+}
+
+pub fn config_search_dirs(self_dir: &Path, home_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::with_capacity(2);
+    if let Some(home) = home_dir {
+        dirs.push(home.to_path_buf());
+    }
+    if home_dir != Some(self_dir) {
+        dirs.push(self_dir.to_path_buf());
+    }
+    dirs
+}
+
+pub fn find_config_path_in_dir(dir: &Path) -> Option<PathBuf> {
     for filename in ["agent-launcher.yaml", "agent-launcher.yml"] {
         let candidate = dir.join(filename);
         if candidate.is_file() {
             return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn find_config_path_with_home(self_dir: &Path, home_dir: Option<&Path>) -> Option<PathBuf> {
+    for dir in config_search_dirs(self_dir, home_dir) {
+        if let Some(path) = find_config_path_in_dir(&dir) {
+            return Some(path);
         }
     }
     None
@@ -192,10 +223,46 @@ mod tests {
         let yml = dir.join("agent-launcher.yml");
         let yaml = dir.join("agent-launcher.yaml");
         fs::write(&yml, "a: {}").unwrap();
-        assert_eq!(find_config_path(&dir).as_deref(), Some(yml.as_path()));
+        assert_eq!(find_config_path_in_dir(&dir).as_deref(), Some(yml.as_path()));
         fs::write(&yaml, "b: {}").unwrap();
-        assert_eq!(find_config_path(&dir).as_deref(), Some(yaml.as_path()));
+        assert_eq!(find_config_path_in_dir(&dir).as_deref(), Some(yaml.as_path()));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_prefers_home_dir_over_self_dir() {
+        let home = temp_dir("home_prio_home");
+        let self_dir = temp_dir("home_prio_self");
+        let self_yaml = self_dir.join("agent-launcher.yaml");
+        let home_yml = home.join("agent-launcher.yml");
+        let home_yaml = home.join("agent-launcher.yaml");
+
+        fs::write(&self_yaml, "a: {}").unwrap();
+        assert_eq!(
+            find_config_path_with_home(&self_dir, Some(&home)).as_deref(),
+            Some(self_yaml.as_path())
+        );
+
+        fs::write(&home_yml, "b: {}").unwrap();
+        assert_eq!(
+            find_config_path_with_home(&self_dir, Some(&home)).as_deref(),
+            Some(home_yml.as_path())
+        );
+
+        fs::write(&home_yaml, "c: {}").unwrap();
+        assert_eq!(
+            find_config_path_with_home(&self_dir, Some(&home)).as_deref(),
+            Some(home_yaml.as_path())
+        );
+
+        assert_eq!(
+            config_search_dirs(&self_dir, Some(&self_dir)),
+            vec![self_dir.clone()]
+        );
+        assert_eq!(config_search_dirs(&self_dir, None), vec![self_dir.clone()]);
+
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&self_dir);
     }
 
     #[test]

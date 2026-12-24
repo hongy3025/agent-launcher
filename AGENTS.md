@@ -15,7 +15,7 @@
 | --- | --- |
 | `src/main.rs` | 主流程入口：解析身份、加载配置、确定模式（Managed / Bypass）、拼接参数、查找目标程序并执行子进程 |
 | `src/identity.rs` | 通过 `std::env::current_exe()` 提取 `self_dir`、`group_name`，判断是否以 `!` 结尾进入直通模式以及是否为默认名 `agent-launcher` |
-| `src/config.rs` | 查找同目录 `agent-launcher.yaml` / `.yml`；使用 `serde_yaml::Value::apply_merge()` 支持 YAML `<<:` 合并键；大小写不敏感匹配 group；解析 `command`、`args`（含末尾 `%*`/`$*`/`$@` 剥离）与 `environments` |
+| `src/config.rs` | 优先查找 HOME 目录（`HOME` / Windows 回退 `USERPROFILE`），再回退到同目录的 `agent-launcher.yaml` / `.yml`；使用 `serde_yaml::Value::apply_merge()` 支持 YAML `<<:` 合并键；大小写不敏感匹配 group；解析 `command`、`args`（含末尾 `%*`/`$*`/`$@` 剥离）与 `environments` |
 | `src/path_lookup.rs` | 跳过 `self_dir`（含规范化与大小写比对），按 `PATH` 与 `PATHEXT` 查找真实可执行文件；提供 `strip_dir_from_path` |
 | `src/runner.rs` | 构建子进程 `Command`（`.cmd`/`.bat` 经由 `cmd.exe /d /c`，其余直接启动）；调用 `SetConsoleCtrlHandler(None, TRUE)` 忽略自身 `Ctrl+C` 并透传子进程退出码 |
 | `src/error.rs` | 定义 `LauncherError` 及其退出码映射（`Usage` -> `2`，`CommandNotFound` -> `127`，其余 -> `1`） |

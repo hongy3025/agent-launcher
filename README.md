@@ -74,10 +74,12 @@ cargo build --release
 
 ## 配置文件说明
 
-程序会在当前入口文件所在目录按顺序查找配置文件：
+程序会按以下顺序查找第一个存在的配置文件（`~` 在 Linux 上取 `HOME`，在 Windows 上依次取非空的 `HOME` / `USERPROFILE`）：
 
-1. `agent-launcher.yaml`
-2. `agent-launcher.yml`
+1. `~/agent-launcher.yaml`
+2. `~/agent-launcher.yml`
+3. 入口文件同目录 `agent-launcher.yaml`
+4. 入口文件同目录 `agent-launcher.yml`
 
 ### 配置示例
 
@@ -121,7 +123,7 @@ agy:
 
 ### 调试与高级选项
 
-- `AGENT_LAUNCHER_DEBUG=1`：向 `stderr` 输出解析到的模式、group、目标程序路径、最终参数以及注入的环境变量键名（不会打印变量值）。
+- `AGENT_LAUNCHER_DEBUG=1`：向 `stderr` 输出解析到的模式、group、gui 标记、配置文件路径、目标程序路径、最终参数以及注入的环境变量键名（不会打印变量值）。
 - `AGENT_LAUNCHER_STRIP_SELF_PATH=1`：从传递给子进程的 `PATH` 中移除当前 launcher 所在目录（默认保留，以便被包装的 agent 内部仍可通过 `PATH` 调用其他被包装的工具）。
 
 ### 退出码

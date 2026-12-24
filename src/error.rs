@@ -12,8 +12,8 @@ pub enum LauncherError {
     #[error("invalid executable filename: {0}")]
     InvalidExeName(String),
 
-    #[error("config file not found in {} (expected agent-launcher.yaml or agent-launcher.yml)", .0.display())]
-    ConfigNotFound(PathBuf),
+    #[error("config file not found in {searched} (expected agent-launcher.yaml or agent-launcher.yml)")]
+    ConfigNotFound { searched: String },
 
     #[error("failed to read config file {}: {source}", .path.display())]
     ConfigRead {
